@@ -1,8 +1,13 @@
+import { readFileSync, readdirSync } from "fs";
+import { join } from "path";
 import {
   detectPlatform,
   isIosSafari,
+  isHeadsetBrowser,
+  androidOpenUrl,
+  bannerCta,
+  ANDROID_PACKAGE,
   EDXR_TARGETS,
-  checkInstalled,
   getDismissed,
   setDismissed,
 } from "./core";
@@ -28,7 +33,22 @@ const UA = {
   linuxFirefox: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
   googlebot:
     "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/125.0.0.0 Safari/537.36",
+  androidSamsung:
+    "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36",
 };
+
+// Headset browsers (the same samples as the admin's LMS launch choice tests).
+const HEADSETS = [
+  ["Meta Quest 3", "Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/35.2.0.4.48 SamsungBrowser/4.0 Chrome/126.0.6478.122 VR Safari/537.36"],
+  ["Meta Quest 2 (older)", "Mozilla/5.0 (Linux; Android 10; Quest 2) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/23.0.0.6.12.453541467 SamsungBrowser/4.0 Chrome/104.0.5112.97 Mobile VR Safari/537.36"],
+  ["Pico 4", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) PicoBrowser/3.3.38 Chrome/105.0.5195.68 VR Safari/537.36"],
+  ["Pico Neo 3", "Mozilla/5.0 (Linux; Android 10; Pico Neo 3 Link) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.92 Mobile Safari/537.36"],
+  ["Wolvic", "Mozilla/5.0 (Android 10; Mobile VR; rv:121.0) Gecko/121.0 Firefox/121.0 Wolvic/1.6"],
+  ["Firefox Reality", "Mozilla/5.0 (Android 7.1.1; Mobile VR; rv:65.0) Gecko/65.0 Firefox/65.0"],
+  ["HTC VIVE Focus", "Mozilla/5.0 (Linux; Android 10; VIVE Focus 3) AppleWebKit/537.36 (KHTML, like Gecko) VRBrowser/1.0 Chrome/91.0 Mobile VR Safari/537.36"],
+  ["Magic Leap", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.114 Helio/0.98.20 Safari/537.36"],
+  ["Samsung Internet for Gear VR", "Mozilla/5.0 (Linux; Android 7.0; SAMSUNG SM-G935F) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/5.0 Chrome/51.0.2704.106 Mobile VR Safari/537.36"],
+] as const;
 
 describe("detectPlatform", () => {
   it.each([
@@ -87,28 +107,80 @@ describe("EDXR_TARGETS", () => {
   });
 });
 
-describe("checkInstalled", () => {
-  afterEach(() => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    delete (navigator as any).getInstalledRelatedApps;
+describe("isHeadsetBrowser", () => {
+  it.each(HEADSETS)("%s is a headset", (_name, ua) => {
+    expect(isHeadsetBrowser(ua)).toBe(true);
   });
 
-  it("resolves false when the API is absent", async () => {
-    await expect(checkInstalled()).resolves.toBe(false);
+  it.each([
+    ["an Android phone in Chrome", UA.androidChrome],
+    ["an Android phone in Samsung Internet", UA.androidSamsung],
+    ["an iPhone", UA.iphoneSafari],
+    ["a Mac", UA.macSafari],
+    ["Windows Chrome", UA.windowsChrome],
+    ["nothing", ""],
+  ])("%s is not", (_name, ua) => {
+    expect(isHeadsetBrowser(ua)).toBe(false);
+  });
+});
+
+describe("androidOpenUrl", () => {
+  it("opens our package by the edxr scheme and falls back to the store listing", () => {
+    expect(androidOpenUrl(EDXR_TARGETS.android!.href)).toBe(
+      "intent://#Intent;scheme=edxr;package=com.heizenrader.educationxr;" +
+        "S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.heizenrader.educationxr;end"
+    );
+    expect(ANDROID_PACKAGE).toBe("com.heizenrader.educationxr");
+  });
+});
+
+describe("bannerCta", () => {
+  it("offers Open on Android phones, in the same tab, by the package link", () => {
+    for (const ua of [UA.androidChrome, UA.androidSamsung]) {
+      expect(bannerCta(ua, 5, EDXR_TARGETS)).toEqual({
+        href: androidOpenUrl(EDXR_TARGETS.android!.href),
+        label: "Open",
+        newTab: false,
+      });
+    }
   });
 
-  it("resolves true when a related app is reported", async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (navigator as any).getInstalledRelatedApps = async () => [{ platform: "play" }];
-    await expect(checkInstalled()).resolves.toBe(true);
+  it("offers Get with the store link elsewhere, in a new tab", () => {
+    expect(bannerCta(UA.iphoneChrome, 5, EDXR_TARGETS)).toEqual({ href: EDXR_TARGETS.ios!.href, label: "Get", newTab: true });
+    expect(bannerCta(UA.macSafari, 0, EDXR_TARGETS)).toEqual({ href: EDXR_TARGETS.macos!.href, label: "Get", newTab: true });
+    expect(bannerCta(UA.windowsChrome, 0, EDXR_TARGETS)).toEqual({ href: EDXR_TARGETS.windows!.href, label: "Get", newTab: true });
   });
 
-  it("resolves false when the API throws", async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (navigator as any).getInstalledRelatedApps = async () => {
-      throw new Error("nope");
-    };
-    await expect(checkInstalled()).resolves.toBe(false);
+  it.each(HEADSETS)("shows nothing in %s's browser", (_name, ua) => {
+    expect(bannerCta(ua, 5, EDXR_TARGETS)).toBeNull();
+  });
+
+  it("shows nothing on iOS Safari (Apple's own banner), unknown platforms, or a platform without a target", () => {
+    expect(bannerCta(UA.iphoneSafari, 5, EDXR_TARGETS)).toBeNull();
+    expect(bannerCta(UA.linuxFirefox, 0, EDXR_TARGETS)).toBeNull();
+    expect(bannerCta(UA.googlebot, 0, EDXR_TARGETS)).toBeNull();
+    expect(bannerCta(UA.windowsChrome, 0, { ...EDXR_TARGETS, windows: null })).toBeNull();
+  });
+
+  it("uses a consumer's own Android store link as the fallback", () => {
+    const targets = { ...EDXR_TARGETS, android: { href: "https://example.test/get", label: "Get" } };
+    expect(bannerCta(UA.androidChrome, 5, targets)?.href).toBe(androidOpenUrl("https://example.test/get"));
+  });
+});
+
+// The VIVE Browser closes the tab when a page calls this (2026-12-11), and no
+// check or try/catch in the page can stop it. Nothing in the package may call it.
+describe("no installed-app check", () => {
+  it("never calls navigator.getInstalledRelatedApps in any source file", () => {
+    const dir = __dirname;
+    const sources = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+    expect(sources.length).toBeGreaterThan(0);
+    for (const file of sources) {
+      const code = readFileSync(join(dir, file), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/.*$/gm, "");
+      expect({ file, calls: code.includes("getInstalledRelatedApps") }).toEqual({ file, calls: false });
+    }
   });
 });
 
@@ -130,13 +202,5 @@ describe("dismissal", () => {
       });
     expect(getDismissed()).toBe(false);
     spy.mockRestore();
-  });
-});
-
-import { APP_SCHEME_URL } from "./core";
-
-describe("APP_SCHEME_URL", () => {
-  it("is the app-scheme home entry point", () => {
-    expect(APP_SCHEME_URL).toBe("edxr://");
   });
 });

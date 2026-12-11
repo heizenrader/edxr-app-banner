@@ -1,13 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   EDXR_TARGETS,
+  type BannerCta,
   type BannerTarget,
   type Platform,
-  APP_SCHEME_URL,
-  checkInstalled,
-  detectPlatform,
+  bannerCta,
   getDismissed,
-  isIosSafari,
   setDismissed,
 } from "./core";
 
@@ -50,51 +48,34 @@ export function AppBanner({
   title = "EducationXR",
   subtitle = "Immersive 3D learning platform",
 }: AppBannerProps) {
-  const [target, setTarget] = useState<BannerTarget | null>(null);
-  const [installed, setInstalled] = useState(false);
+  const [cta, setCta] = useState<BannerCta | null>(null);
   const [livePlacement, setLivePlacement] = useState<AppBannerPlacement>(placement);
   const [liveAutoHide, setLiveAutoHide] = useState(false);
   const [hidden, setHidden] = useState(false); // auto-hide scroll state
   const barRef = useRef<HTMLDivElement | null>(null);
 
-  // Decide whether/where to show, once, after mount.
+  // Decide whether/where to show, once, after mount. Reads the user agent
+  // only: it never asks the browser anything (see bannerCta in core).
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      const params = new URLSearchParams(window.location.search);
-      const override = params.get("eab");
-      if (override === "off") return;
-      const resolved: AppBannerPlacement =
-        override === "top" || override === "bottom" ? override : placement;
-      const hideParam = params.get("eabhide");
-      const resolvedAutoHide =
-        hideParam === "1" ? true : hideParam === "0" ? false : (autoHide ?? resolved === "top");
+    const params = new URLSearchParams(window.location.search);
+    const override = params.get("eab");
+    if (override === "off") return;
+    const resolved: AppBannerPlacement =
+      override === "top" || override === "bottom" ? override : placement;
+    const hideParam = params.get("eabhide");
+    const resolvedAutoHide =
+      hideParam === "1" ? true : hideParam === "0" ? false : (autoHide ?? resolved === "top");
 
-      const ua = navigator.userAgent;
-      const touch = navigator.maxTouchPoints ?? 0;
-      const platform = detectPlatform(ua, touch);
-      if (platform === "other") return;
-      if (isIosSafari(ua, touch)) return; // native Smart App Banner territory
-      if (getDismissed()) return;
-      // Installed no longer hides the banner: with real detection (admin/
-      // marketing serve assetlinks + related_applications) the CTA becomes
-      // "Open" and launches the app scheme instead.
-      const isInstalled = await checkInstalled();
-      if (alive) {
-        setInstalled(isInstalled);
-        setLivePlacement(resolved);
-        setLiveAutoHide(resolvedAutoHide);
-        setTarget(targets[platform]);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
+    const next = bannerCta(navigator.userAgent, navigator.maxTouchPoints ?? 0, targets);
+    if (!next || getDismissed()) return;
+    setLivePlacement(resolved);
+    setLiveAutoHide(resolvedAutoHide);
+    setCta(next);
   }, [targets, placement, autoHide]);
 
   // Auto-hide: hide on scroll down, reveal on scroll up (rAF-throttled).
   useEffect(() => {
-    if (!target || !liveAutoHide) return;
+    if (!cta || !liveAutoHide) return;
     let lastY = window.scrollY;
     let ticking = false;
     const onScroll = () => {
@@ -115,7 +96,7 @@ export function AppBanner({
       window.removeEventListener("scroll", onScroll);
       setHidden(false);
     };
-  }, [target, liveAutoHide]);
+  }, [cta, liveAutoHide]);
 
   // Reserve space + broadcast coordination signals while visible. Pre-paint
   // (layout effect) so the bar never overlaps content for a frame, and a
@@ -123,7 +104,7 @@ export function AppBanner({
   // changes (e.g. safe-area insets appearing when browser toolbars hide).
   useLayoutEffect(() => {
     const bar = barRef.current;
-    if (!target || !bar) return;
+    if (!cta || !bar) return;
     const root = document.documentElement;
     const side = livePlacement === "top" ? "paddingTop" : "paddingBottom";
     const prev = document.body.style[side];
@@ -149,22 +130,22 @@ export function AppBanner({
       delete root.dataset.eabVisible;
       root.style.removeProperty("--eab-h");
     };
-  }, [target, livePlacement]);
+  }, [cta, livePlacement]);
 
   // Visibility signal tracks the top-mode scroll state so coordinated
   // widgets (and the host header) slide together with the bar.
   useEffect(() => {
-    if (!target) return;
+    if (!cta) return;
     const root = document.documentElement;
     if (hidden) delete root.dataset.eabVisible;
     else root.dataset.eabVisible = "1";
-  }, [target, hidden]);
+  }, [cta, hidden]);
 
-  if (!target) return null;
+  if (!cta) return null;
 
   const dismiss = () => {
     setDismissed();
-    setTarget(null);
+    setCta(null);
   };
 
   return (
@@ -181,13 +162,13 @@ export function AppBanner({
           <span className="eab-title">{title}</span>
           <span className="eab-sub">{subtitle}</span>
         </span>
-        {installed ? (
-          <a className="eab-cta" href={APP_SCHEME_URL}>
-            Open
+        {cta.newTab ? (
+          <a className="eab-cta" href={cta.href} target="_blank" rel="noopener noreferrer">
+            {cta.label}
           </a>
         ) : (
-          <a className="eab-cta" href={target.href} target="_blank" rel="noopener noreferrer">
-            Get
+          <a className="eab-cta" href={cta.href}>
+            {cta.label}
           </a>
         )}
         <button className="eab-dismiss" type="button" aria-label="Dismiss" onClick={dismiss}>
